@@ -226,6 +226,19 @@ CATEGORY_RULES = {
     "MED-03": r"інформаційн\w*\s+(?:портал|ресурс)|фінансов\w*\s+портал|портал\s+про|news portal|медіа\s+про",
     "NGO-11": r"ресурсн\w*\s+центр.{0,45}(?:громадськ|ngo|го\b)|центр\s+підтримки\s+громадськ",
     "DEV-07": r"реабілітаційн\w*\s+центр|rehabilitation cent",
+    "NGO-01": r"громадськ\w*\s+організаці|\bГО\s+[«\"\\w]|non.?governmental organization|civil society organization",
+    "NGO-02": r"благодійн\w*\s+організаці|charitable organization",
+    "NGO-03": r"благодійн\w*\s+фонд|charitable foundation",
+    "NGO-10": r"аналітичн\w*\s+центр|think tank",
+    "BUS-01": r"бізнес[- ]асоціац|business association",
+    "BUS-06": r"коворкінг|coworking",
+    "BUS-07": r"консалтинг|consulting",
+    "MED-04": r"рекламн\w*\s+агенц|advertising agency|зовнішн\w*\s+реклам",
+    "MED-11": r"\bIT[- ]компані|розробк\w*\s+програмн|software development",
+    "EDU-04": r"бізнес[- ]школ|business school",
+    "EDU-06": r"онлайн[- ]освіт|освітн\w*\s+платформ|edtech|online education",
+    "DEV-11": r"охорон\w*\s+(?:довкілля|природи)|екологічн\w*\s+організаці|environmental organization",
+    "DEV-08": r"ветеранськ\w*\s+організаці|ветеранськ\w*\s+спілк|veteran organization",
 }
 NEUTRAL_DESCRIPTIONS = {
     "ART-01":"Магазин художніх матеріалів і товарів для творчості.",
@@ -592,10 +605,15 @@ def main():
     known_hosts={host(r[9]) for r in rows if r[9]}
     day=dt.date.today().toordinal()
     categories_by_code={v:k for k,v in labels.items()}
-    local_date=dt.datetime.now(ZoneInfo("Europe/Istanbul")).date()
+    now=dt.datetime.now(ZoneInfo("Europe/Istanbul"))
+    local_date=now.date()
     stamp=local_date.isoformat()
+    event=os.environ.get("GITHUB_EVENT_NAME","")
+    if event=="workflow_run" and (local_date.weekday()>=5 or not (dt.time(9,30)<=now.time()<dt.time(19,0))):
+        print("CONTACT_CATALOG_SKIP outside_business_window",stamp,flush=True)
+        return
     state_props,state_data,history=load_state(api,meta)
-    if os.environ.get("GITHUB_EVENT_NAME")=="schedule" and history.get("DAILY",["","","","",""])[4]==stamp:
+    if event in ("schedule","workflow_run") and history.get("DAILY",["","","","",""])[4]==stamp:
         print("CONTACT_CATALOG_SKIP already_completed_today",stamp,flush=True)
         return
     state_changes={}
