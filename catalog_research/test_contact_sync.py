@@ -1,6 +1,6 @@
 import unittest
 from bs4 import BeautifulSoup
-from catalog_research.contact_sync import extract, generic_email, phone, key, eligible_new, canonical_profile, balanced, classify_candidate, description_for, neutral_sentence, site_evidence
+from catalog_research.contact_sync import extract, generic_email, phone, key, eligible_new, canonical_profile, balanced, classify_candidate, description_for, neutral_sentence, site_evidence, state_key, available_for_attempt, state_requests
 
 class ContactTests(unittest.TestCase):
     def test_organization_only(self):
@@ -61,3 +61,22 @@ class ContactTests(unittest.TestCase):
         evidence,desc=site_evidence(soup,about=True)
         self.assertIn("Культурний центр",evidence)
         self.assertTrue(desc.endswith("."))
+
+    def test_retry_history(self):
+        k=state_key("new","https://www.example.org/contact")
+        self.assertEqual(k,state_key("new","https://example.org/about"))
+        self.assertNotEqual(k,state_key("enrich","https://example.org"))
+        h={k:[k,"2026-12-07","","missing_contact","2026-11-30","1"]}
+        self.assertFalse(available_for_attempt(h,k,"2026-12-01"))
+        self.assertTrue(available_for_attempt(h,k,"2026-12-07"))
+    def test_underrepresented_category_first(self):
+        items=[(None,"a","X"),(None,"b","Y"),(None,"c","Z")]
+        self.assertEqual([x[2] for x in balanced(items,0,{"X":20,"Y":0,"Z":3})],["Y","Z","X"])
+    def test_homepage_description_rejected(self):
+        self.assertEqual(neutral_sentence("Головна сторінка Чернівецького національного університету імені Юрія Федьковича"),"")
+    def test_history_writes_update_not_duplicate(self):
+        props={"sheetId":8,"gridProperties":{"rowCount":3}}
+        data=[["header"],["old","2026-12-01","","","",""]]
+        changes={"old":["old","2026-12-07","","","",""],"new":["new","2026-12-07","","","",""]}
+        requests=state_requests(props,data,{},changes)
+        self.assertEqual([r["updateCells"]["start"]["rowIndex"] for r in requests],[1,2])
