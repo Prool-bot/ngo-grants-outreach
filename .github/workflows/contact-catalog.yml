@@ -7,6 +7,10 @@ on:
       - 'catalog_research/test_contact_sync.py'
       - '.github/workflows/contact-catalog.yml'
   workflow_dispatch:
+  workflow_run:
+    workflows: ['NGO Grants — procurement research']
+    types: [completed]
+    branches: [main]
   schedule:
     - cron: '30 6 * * 1-5'
     - cron: '47 6 * * 1-5'
@@ -19,6 +23,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   enrich:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
