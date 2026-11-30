@@ -4,6 +4,8 @@ No email sending, personal-contact extraction, or contact artifacts.
 import argparse
 import datetime as dt
 import ipaddress
+import hashlib
+from zoneinfo import ZoneInfo
 import html
 import unicodedata
 import json
@@ -21,12 +23,14 @@ from bs4 import BeautifulSoup
 
 SID = "1vILlO0NL4MUahv7zThKMIHud9mvWd0m8p5BWFyvLu28"
 TITLE = "Індивідуальні контакти"
+STATE_TITLE = "Стан збору контактів"
+STATE_HEADER = ["Ключ","Повторити після (ISO)","Категорія","Результат","Остання перевірка","ID прогону"]
 HEADER = ["Назва організації","Профіль діяльності","Email","Телефон","Місто","Код категорії","Категорія","Короткий опис діяльності","Статус контакту","Сайт / офіційна сторінка"]
 UA = "NGOGrantsCatalog/1.0 (+https://github.com/Prool-bot/ngo-grants-outreach)"
-ROLES = re.compile(r"^(info|office|contact[s]?|hello|sales|marketing|advert|advertising|ads|adv|reklama|pr|press|editor|editorial|support|order[s]?|admin|partnership[s]?|partner[s]?|communication[s]?|reception|secretariat|service|shop|general|mail|enquiries|inquiries|rektorat|rectorate|kanz|kanc|kanzeliaria|chancellery|admission[s]?|customer[._-]?service)(?:[._-](?:ua|ukraine|kyiv|lviv|kharkiv|odesa|dnipro|team))?$",re.I)
+ROLES = re.compile(r"^(inbox|pressa|redakcia|redaktsiya|redakcija|reklam|info|office|contact[s]?|hello|sales|marketing|advert|advertising|ads|adv|reklama|pr|press|editor|editorial|support|order[s]?|admin|partnership[s]?|partner[s]?|communication[s]?|reception|secretariat|service|shop|general|mail|enquiries|inquiries|rektorat|rectorate|kanz|kanc|kanzeliaria|chancellery|admission[s]?|customer[._-]?service)(?:[._-](?:ua|ukraine|kyiv|lviv|kharkiv|odesa|dnipro|team))?$",re.I)
 EMAIL = re.compile(r"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}",re.I)
 EXCLUDED = re.compile(r"аграр|сільськогосподар|agricultur|agronom|ветеринар|рослинництв|plant variety|природокористування|військов|military|\.mil\.gov\.ua",re.I)
-CONTACT = re.compile(r"контакт|зв[’'ʼ]?язок|contact|kontakt|співпрац|партнерств|collaboration|partnership",re.I)
+CONTACT = re.compile(r"kontakty|kontakti|contacts?|reklama|advertis|контакт|реклам|зв[’'ʼ]?язок|contact|kontakt|співпрац|партнерств|collaboration|partnership",re.I)
 SOCIAL = ("facebook.com","instagram.com","linkedin.com","t.me","youtube.com","twitter.com","x.com")
 CITIES = ["Київ","Харків","Одеса","Львів","Дніпро","Запоріжжя","Вінниця","Полтава","Чернігів","Черкаси","Суми","Житомир","Рівне","Луцьк","Тернопіль","Івано-Франківськ","Ужгород","Хмельницький","Чернівці","Кропивницький","Миколаїв","Херсон","Кременчук","Кривий Ріг","Кам'янець-Подільський","Павлоград"]
 CITY_MAP = dict(zip(["Kyiv","Kharkiv","Odesa","Lviv","Dnipro","Zaporizhzhia","Vinnytsia","Poltava","Chernihiv","Cherkasy","Sumy","Zhytomyr","Rivne","Lutsk","Ternopil","Ivano-Frankivsk","Uzhhorod","Khmelnytskyi","Chernivtsi","Kropyvnytskyi","Mykolaiv","Kherson","Kremenchuk","Kryvyi Rih","Kamianets-Podilskyi","Pavlohrad"], CITIES))
@@ -163,7 +167,13 @@ def extract(soup,known="",contact_page=False):
             add(phones,phone(unquote(a["href"][4:])))
     # Explicit organizational contact labels on official contact pages, not unlabeled personal numbers.
     if contact_page:
-        org_label=re.compile(r"^(?:телефон(?:и)?(?:\s+(?:офісу|приймальні|магазину|відділу продажу))?|тел\.?|phone|telephone|контактн(?:ий|і)\s+телефон(?:и)?|кол[- ]?центр|call\s*cent(?:er|re)|приймальня|рецепція|відділ продажу|загальні контакти|офіс)\s*[:：]?\s*$",re.I)
+        # Public central office/department channels only.
+        org_context=re.compile(r"редакці|відділ\s+(?:реклам|маркетинг|продаж)|приймальн|канцелярі|інтернет[- ]магазин|служб\w*\s+підтримк|загальн\w*\s+контакт|office|reception|call.cent",re.I)
+        for a in soup.select("a[href^='tel:']"):
+            block=a.parent.get_text(" ",strip=True) if a.parent else ""
+            if len(block)<=180 and org_context.search(block):
+                add(phones,phone(unquote(a["href"][4:])))
+        org_label=re.compile(r"^(?:телефон(?:и)?(?:\s+(?:офісу|приймальні|магазину|редакції|відділу продажу|відділу реклами|служби підтримки))?|тел\.?|phone|telephone|контактн(?:ий|і)\s+телефон(?:и)?|кол[- ]?центр|call\s*cent(?:er|re)|приймальня|рецепція|відділ продажу|загальні контакти|офіс)\s*[:：]?\s*$",re.I)
         number_pattern=re.compile(r"(?<!\d)(?:\+?38[\s().-]*)?0(?:[\s().-]*\d){9}(?!\d)")
         for tag in soup.find_all(["p","li","div","td","dt","dd","span","strong","b","label"]):
             if tag.find(["p","li","div","td","dt","dd"]):
@@ -192,7 +202,7 @@ def extract(soup,known="",contact_page=False):
     return emails,phones,cities
 
 ABOUT = re.compile(r"про нас|про компанію|про організацію|про установу|about(?:[-_/ ]us)?|whoweare|хто ми|історія|наша діяльність",re.I)
-PROMO = re.compile(r"ласкаво просимо|вітаємо|найкращ|найбільш|провідн|лідер|унікальн|знижк|купити|замовляй|доставк|підписуйт|зв[’'ʼ]?яжіться|контактна інформація|офіційний сайт|всі права|cookie|акційн|будемо раді|ваш надійний",re.I)
+PROMO = re.compile(r"головна сторінка|home page|homepage|ласкаво просимо|вітаємо|найкращ|найбільш|провідн|лідер|унікальн|знижк|купити|замовляй|доставк|підписуйт|зв[’'ʼ]?яжіться|контактна інформація|офіційний сайт|всі права|cookie|акційн|будемо раді|ваш надійний",re.I)
 ANIMAL = re.compile(r"парк\s+(?:диких\s+)?(?:хижак|тварин)|реабілітаці\w*\s+(?:диких\s+)?тварин|зоо(?:парк|центр)|wildlife\s+(?:park|rehabilitation)|animal\s+rehabilitation",re.I)
 HUMAN_REHAB = re.compile(r"пацієнт|людей|людин|осіб|медичн|фізичн\w+\s+терап|ерготерап|фізіотерап|реабілітаці\w*\s+ветеран|patient|physiotherapy",re.I)
 CATEGORY_RULES = {
@@ -275,7 +285,7 @@ def site_evidence(soup,about=False):
             if "description" in selector:
                 candidates.append(value)
     if about:
-        for node in soup.select("main p, article p, [role='main'] p")[:12]:
+        for node in soup.select("main p, article p, [role='main'] p, .about p, .content p, .entry-content p")[:18]:
             value=node.get_text(" ",strip=True)
             if 35<=len(value)<=600:
                 pieces.append(clean_text(value)[:400])
@@ -320,14 +330,22 @@ def classify_candidate(name, profile, result, categories):
             return match["label"],"corrected"
     if category_match(cat["code"],evidence,cat["query"]):
         return profile,"confirmed"
-    # Name is corroborating evidence, not a substitute for a website profile.
+    name_tokens=[t for t in re.findall(r"[а-яіїєґa-z0-9]+",name.casefold()) if len(t)>=4]
+    generic={"центр","компанія","організація","україна","український","українська","національний","державний","імені","академія","університет"}
+    distinctive=[t for t in name_tokens if t not in generic]
+    identity=bool(distinctive and any(re.search(r"\b"+re.escape(t[:max(4,len(t)-2)]),evidence.casefold()) for t in distinctive))
+    if identity and cat["code"]!="DEV-07" and category_match(cat["code"],name,cat["query"]):
+        return profile,"corroborated"
+    alternatives=[c for c in categories if c["code"] in CATEGORY_RULES and c["code"]!="DEV-07" and category_match(c["code"],name,c["query"]) and category_match(c["code"],evidence,c["query"])]
+    if len(alternatives)==1:
+        return alternatives[0]["label"],"corrected"
     return "", "category_unconfirmed"
 
 def description_for(profile, result, category):
     code=category["code"]
     text,url=result.get("description",("",""))
     # Require the description itself to substantiate the assigned profile.
-    if text and category_match(code,text,category["query"]) and not (code=="DEV-07" and ANIMAL.search(text)):
+    if text and neutral_sentence(text) and category_match(code,text,category["query"]) and not (code=="DEV-07" and ANIMAL.search(text)):
         return text,url,"Нейтральний опис з офіційного сайту"
     ev_url=result.get("evidence",("",""))[1]
     return NEUTRAL_DESCRIPTIONS.get(code,f"Основний підтверджений напрям діяльності — {profile.lower()}."),ev_url,"Стислий опис за підтвердженим профілем; деталі не додавалися"
@@ -340,10 +358,11 @@ def find_contact(session,site,known=""):
     home=f"{root.scheme}://{root.netloc}/"
     if site!=home:
         pages.append(home)
+    fallback=[urljoin(home,x) for x in ("contacts/","kontakty/","contact/","about/","ua/contacts/","uk/contacts/")]
     out={}
     fetched=False
     visited=set()
-    while pages and len(visited)<6:
+    while pages and len(visited)<8:
         url=pages.pop(0)
         if url in visited:
             continue
@@ -381,6 +400,8 @@ def find_contact(session,site,known=""):
                         pages.insert(0,u)
                     else:
                         pages.append(u)
+        if not pages and ("phone" not in out or "email" not in out):
+            pages.extend(u for u in fallback if u not in visited)
         time.sleep(.3)
     return out,fetched
 
@@ -405,11 +426,13 @@ SEEDS=[
 def rotate(seq, offset):
     return seq[offset%len(seq):]+seq[:offset%len(seq)] if seq else []
 
-def balanced(items, day):
+def balanced(items, day, coverage=None):
     groups=defaultdict(deque)
     for item in items:
         groups[item[2]].append(item)
     keys=rotate(sorted(groups),day)
+    if coverage is not None:
+        keys.sort(key=lambda k:coverage.get(k,0))
     result=[]
     while keys:
         for k in keys:
@@ -445,7 +468,7 @@ def reference_candidates(api,meta,session,known_names,limit,labels,day):
         catgroups[cat["group"]].append(cat)
     queried=0
     for g,items in catgroups.items():
-        for cat in rotate(items,day*2)[:2]:
+        for cat in rotate(items,day*3)[:3]:
             try:
                 _,found=search_category(session,cat,offset=((day//max(1,len(items)//2))%5)*10)
                 queried+=1
@@ -499,10 +522,44 @@ def pad(row,n):
     return list(row)+[""]*max(0,n-len(row))
 def cell(value,note=""):
     return {"userEnteredValue":{"stringValue":str(value)},"note":note}
+def state_key(mode,site):
+    return mode+":"+hashlib.sha256(host(site).encode("utf-8")).hexdigest()
+
+def load_state(api,meta):
+    props=next((s["properties"] for s in meta["sheets"] if s["properties"]["title"]==STATE_TITLE),None)
+    if props is None:
+        res=api.batchUpdate(spreadsheetId=SID,body={"requests":[{"addSheet":{"properties":{"title":STATE_TITLE,"hidden":True,"gridProperties":{"rowCount":1000,"columnCount":6,"frozenRowCount":1}}}}]}).execute()
+        props=res["replies"][0]["addSheet"]["properties"]
+        api.values().update(spreadsheetId=SID,range=f"'{STATE_TITLE}'!A1:F1",valueInputOption="RAW",body={"values":[STATE_HEADER]}).execute()
+    data=read(api,SID,STATE_TITLE,"A1:F"+str(props["gridProperties"]["rowCount"]))
+    if not data or data[0]!=STATE_HEADER:
+        raise ValueError("Unexpected contact history header")
+    return props,data,{r[0]:pad(r,6) for r in data[1:] if r and r[0]}
+
+def available_for_attempt(history,k,stamp):
+    return k not in history or not history[k][1] or history[k][1]<=stamp
+
+def state_requests(props,data,history,changes):
+    idx={r[0]:i for i,r in enumerate(data) if i and r and r[0]}
+    result=[]
+    fresh=[]
+    for k,row in changes.items():
+        cells=[cell(v) for v in row]
+        if k in idx:
+            result.append({"updateCells":{"start":{"sheetId":props["sheetId"],"rowIndex":idx[k],"columnIndex":0},"rows":[{"values":cells}],"fields":"userEnteredValue"}})
+        else:
+            fresh.append({"values":cells})
+    if fresh:
+        end=len(data)+len(fresh)
+        if end>props["gridProperties"]["rowCount"]:
+            result.insert(0,{"appendDimension":{"sheetId":props["sheetId"],"dimension":"ROWS","length":max(500,end-props["gridProperties"]["rowCount"])}})
+        result.append({"updateCells":{"start":{"sheetId":props["sheetId"],"rowIndex":len(data),"columnIndex":0},"rows":fresh,"fields":"userEnteredValue"}})
+    return result
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--limit",type=int,default=100,help="New candidate research budget, not an acceptance cap")
-    p.add_argument("--enrich-limit",type=int,default=20)
+    p.add_argument("--enrich-limit",type=int,default=40)
     args=p.parse_args()
     from google.oauth2.service_account import Credentials
     from googleapiclient.discovery import build
@@ -535,7 +592,17 @@ def main():
     known_hosts={host(r[9]) for r in rows if r[9]}
     day=dt.date.today().toordinal()
     categories_by_code={v:k for k,v in labels.items()}
-    stamp=dt.datetime.now(dt.timezone.utc).date().isoformat()
+    local_date=dt.datetime.now(ZoneInfo("Europe/Istanbul")).date()
+    stamp=local_date.isoformat()
+    state_props,state_data,history=load_state(api,meta)
+    if os.environ.get("GITHUB_EVENT_NAME")=="schedule" and history.get("DAILY",["","","","",""])[4]==stamp:
+        print("CONTACT_CATALOG_SKIP already_completed_today",stamp,flush=True)
+        return
+    state_changes={}
+    run_id=os.environ.get("GITHUB_RUN_ID","manual")
+    def remember(mode,site,profile,reason,days):
+        k=state_key(mode,site)
+        state_changes[k]=[k,(local_date+dt.timedelta(days=days)).isoformat(),labels.get(profile,""),reason,stamp,run_id]
     requests_out=[]
     def put(index,col,v,url):
         requests_out.append({"updateCells":{"start":{"sheetId":tab,"rowIndex":index,"columnIndex":col},"rows":[{"values":[cell(v,"Офіційне джерело: "+url+" | "+stamp)]}],"fields":"userEnteredValue,note"}})
@@ -556,10 +623,12 @@ def main():
         ref_session.headers["User-Agent"]=UA
         refs,queried,refs_considered=reference_candidates(api,meta,ref_session,known_names,args.limit,labels,day)
     # New discovery has its own budget; it cannot be consumed by existing records.
-    pool=seeds+balanced(rotate(refs,day)+rotate(new,day),day)
+    coverage=Counter(r[6] for r in rows if r[6])
+    pool=balanced(seeds+rotate(refs,day)+rotate(new,day),day,coverage)
     seen_names=set(known_names)
     seen_hosts=set(known_hosts)
     discovery=[]
+    skipped_recent=0
     for item in pool:
         _,name,profile,_,site,_=item
         h=host(site)
@@ -567,15 +636,21 @@ def main():
             continue
         if not site.startswith(("https://","http://")):
             continue
+        if not available_for_attempt(history,state_key("new",site),stamp):
+            skipped_recent+=1
+            continue
         seen_names.add(key(name));seen_hosts.add(h)
         discovery.append(item)
-    todo=rotate(todo,day*max(1,args.enrich_limit))[:args.enrich_limit]
+    todo=[x for x in rotate(todo,day) if available_for_attempt(history,state_key("enrich",x[4]),stamp)]
+    todo.sort(key=lambda x:bool(x[5][3]))
+    todo=todo[:args.enrich_limit]
     discovery=discovery[:args.limit]
     # Parallelism across distinct organizations, each with its own session and per-site robots cache.
     work=discovery+todo
     appended=[]
     checked=0
-    counts=Counter()
+    counts=Counter({"skipped_recent_candidates":skipped_recent})
+    attempted_categories=Counter()
     accepted_categories=Counter()
     changed_rows=set()
     phones_added=0
@@ -585,6 +660,7 @@ def main():
             i,name,profile,known,site,old=item
             checked+=int(fetched)
             if i is not None:
+                remember("enrich",site,profile,"phone_found" if result.get("phone") else "no_phone",3 if result.get("phone") else 7)
                 counts["enrich_accessed"]+=int(fetched)
                 if known and not (email_key(result.get("email",("",""))[0])==email_key(known) or host(site)==known.split("@")[-1].lower().removeprefix("www.")):
                     counts["enrich_identity_unconfirmed"]+=1
@@ -602,6 +678,8 @@ def main():
                         if col==2:
                             known_emails.add(email_key(value))
                 continue
+            attempted_categories[labels.get(profile,"ZZ-00")]+=1
+            remember("new",site,profile,"unavailable" if not fetched else "missing_contact" if not eligible_new(result) else "reviewed",7 if not fetched else 21)
             counts["new_accessed"]+=int(fetched)
             if not fetched:
                 counts["site_unavailable_or_disallowed"]+=1
@@ -612,21 +690,35 @@ def main():
                 counts["missing_org_phone"]+=1
             if not eligible_new(result):
                 continue
+            proposed_profile=profile
             profile,classification=classify_candidate(name,profile,result,categories)
             if not profile:
                 counts[classification]+=1
-                continue
-            counts["classification_"+classification]+=1
+                if classification in ("animal_not_human_rehabilitation","no_site_profile_evidence") or EXCLUDED.search(result.get("evidence",("",""))[0]):
+                    continue
+                profile="Потребує уточнення"
+                counts["classification_review_queue"]+=1
+            else:
+                counts["classification_"+classification]+=1
             if key(name) in known_names or email_key(result["email"][0]) in known_emails or host(site) in known_hosts:
                 counts["duplicate"]+=1
                 continue
             known_names.add(key(name));known_emails.add(email_key(result["email"][0]));known_hosts.add(host(site))
-            description,desc_url,desc_method=description_for(profile,result,category_by_label[profile])
+            if profile=="Потребує уточнення":
+                description,desc_url=result.get("description",("",""))
+                if not neutral_sentence(description):
+                    description=f"Попередній профіль за джерелом — {proposed_profile.lower()}; спеціалізацію слід уточнити."
+                    desc_url=result["evidence"][1]
+                desc_method="Попередній опис; категорія не підтверджена"
+            else:
+                description,desc_url,desc_method=description_for(profile,result,category_by_label[profile])
             desc_note=desc_method+": "+desc_url+" | "+stamp
             city,city_url=result.get("city",("",""))
             new_with_city+=bool(city)
-            accepted_categories[labels[profile]]+=1
-            appended.append({"values":[cell(name,"Офіційний сайт: "+site),cell(profile)]+[cell(result[k][0],"Офіційне джерело: "+result[k][1]+" | "+stamp) for k in ("email","phone")]+[cell(city,("Офіційне джерело: "+city_url+" | "+stamp) if city else "Місто не підтверджено; необов'язкове поле."),cell(labels[profile],"Категорія за профілем офіційного сайту: "+result["evidence"][1]+" | "+stamp),cell(profile),cell(description,desc_note),cell("Не телефонували","Ручний статус; згода не встановлена."),cell(site,"Офіційний сайт, використаний для пошуку | "+stamp)]})
+            code=labels.get(profile,"ZZ-00")
+            accepted_categories[code]+=1
+            remember("new",site,proposed_profile,"added",365)
+            appended.append({"values":[cell(name,"Офіційний сайт: "+site),cell(profile)]+[cell(result[k][0],"Офіційне джерело: "+result[k][1]+" | "+stamp) for k in ("email","phone")]+[cell(city,("Офіційне джерело: "+city_url+" | "+stamp) if city else "Місто не підтверджено; необов'язкове поле."),cell(code,("Потребує уточнення; попередня категорія: "+proposed_profile if code=="ZZ-00" else "Категорія за профілем офіційного сайту")+": "+result["evidence"][1]+" | "+stamp),cell(profile),cell(description,desc_note),cell("Не телефонували","Ручний статус; згода не встановлена."),cell(site,"Офіційний сайт, використаний для пошуку | "+stamp)]})
     if appended:
         start=len(existing)
         end=start+len(appended)
@@ -637,6 +729,9 @@ def main():
         requests_out.append({"setBasicFilter":{"filter":{"range":{"sheetId":tab,"startRowIndex":0,"endRowIndex":end,"startColumnIndex":0,"endColumnIndex":10}}}})
     if len(existing)+len(appended)>1:
         requests_out.append({"sortRange":{"range":{"sheetId":tab,"startRowIndex":1,"endRowIndex":len(existing)+len(appended),"startColumnIndex":0,"endColumnIndex":10},"sortSpecs":[{"dimensionIndex":5,"sortOrder":"ASCENDING"},{"dimensionIndex":0,"sortOrder":"ASCENDING"}]}})
+    updated_cells=sum("updateCells" in r for r in requests_out)-bool(appended)
+    state_changes["DAILY"]=["DAILY","","","completed",stamp,run_id]
+    requests_out.extend(state_requests(state_props,state_data,history,state_changes))
     if requests_out:
         # Guard against changes made while researching. No stale-row writes.
         if read(api,SID,TITLE,"A1:J"+str(props["gridProperties"]["rowCount"]))!=existing:
@@ -645,10 +740,11 @@ def main():
     final=read(api,SID,TITLE,"A1:J"+str(max(props["gridProperties"]["rowCount"],len(existing)+len(appended))))
     if final[0]!=HEADER or len(final)<len(existing)+len(appended):
         raise RuntimeError("Readback failed")
-    metrics={"attempted":len(work),"sites_accessed":checked,"updated_cells":sum("updateCells" in r for r in requests_out)-bool(appended),"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
+    metrics={"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
     print("CONTACT_CATALOG",*(str(k)+" "+str(v) for k,v in metrics.items()),flush=True)
     print("CONTACT_CATALOG_REASONS",json.dumps(dict(counts),ensure_ascii=False,sort_keys=True),flush=True)
     print("CONTACT_CATALOG_CATEGORIES",json.dumps(dict(accepted_categories),sort_keys=True),flush=True)
+    print("CONTACT_CATALOG_ATTEMPTED_CATEGORIES",json.dumps(dict(attempted_categories),sort_keys=True),flush=True)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as summary:
             summary.write("## Contact catalog\n\n| Metric | Count |\n|---|---:|\n")
