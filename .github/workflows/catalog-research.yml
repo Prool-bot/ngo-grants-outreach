@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'catalog_research/**'
+      - '!catalog_research/contact_sync.py'
+      - '!catalog_research/test_contact_sync.py'
       - '.github/workflows/catalog-research.yml'
   workflow_dispatch:
   schedule:
@@ -17,7 +19,7 @@ concurrency:
 jobs:
   catalog:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -61,7 +63,17 @@ jobs:
       - name: Search and accumulate sector information resources
         id: sectors
         continue-on-error: true
-        run: python -m catalog_research.sector_resources --output catalog-output --previous previous/sector_resources.json --offset "$CATALOG_OFFSET"
+        run: |
+          set +e
+          python -m catalog_research.sector_resources --output catalog-output --previous previous/sector_resources.json --offset "$CATALOG_OFFSET"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 2 ] && [ -s catalog-output/sector_resources.json ] && [ -s catalog-output/sector_sources.csv ]; then
+            echo "::warning::Optional MusicBrainz/Crossref sources partially unavailable; details in sector_sources.csv; cumulative data retained"
+            echo "optional_degraded=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          exit "$rc"
       - name: Publish research artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -74,6 +86,9 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           CRM_ID: ${{ secrets.CRM_ID }}
         run: python -m catalog_research.sheets_sync --snapshot catalog-output/cumulative.json
+      - name: Summarize optional-source degradation
+        if: steps.sectors.outputs.optional_degraded == 'true'
+        run: echo 'Optional MusicBrainz/Crossref sources degraded; see sector_sources.csv. Previous records retained.' >> "$GITHUB_STEP_SUMMARY"
       - name: Flag partial search
         if: steps.search.outcome == 'failure' || steps.registries.outcome == 'failure' || steps.sectors.outcome == 'failure'
         run: |
