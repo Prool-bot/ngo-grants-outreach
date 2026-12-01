@@ -1,6 +1,7 @@
 import unittest
+import datetime as dt
 from bs4 import BeautifulSoup
-from catalog_research.contact_sync import extract, generic_email, phone, key, eligible_new, canonical_profile, balanced, classify_candidate, description_for, neutral_sentence, site_evidence, state_key, available_for_attempt, state_requests
+from catalog_research.contact_sync import extract, generic_email, phone, key, eligible_new, canonical_profile, balanced, classify_candidate, description_for, neutral_sentence, site_evidence, state_key, available_for_attempt, state_requests, collection_slot, select_balanced, directory_links
 
 class ContactTests(unittest.TestCase):
     def test_organization_only(self):
@@ -80,3 +81,20 @@ class ContactTests(unittest.TestCase):
         changes={"old":["old","2026-12-07","","","",""],"new":["new","2026-12-07","","","",""]}
         requests=state_requests(props,data,{},changes)
         self.assertEqual([r["updateCells"]["start"]["rowIndex"] for r in requests],[1,2])
+
+    def test_four_daily_slots(self):
+        for hour,minute,expected in [(9,29,None),(9,30,0),(11,29,0),(11,30,1),(14,30,2),(16,30,3),(19,0,None)]:
+            self.assertEqual(collection_slot(dt.datetime(2026,12,1,hour,minute)),expected)
+        self.assertIsNone(collection_slot(dt.datetime(2026,12,5,10,0)))
+    def test_sector_caps(self):
+        labels={"Universities":"EDU-01","Colleges":"EDU-02","Charities":"NGO-03","Publishers":"ART-10"}
+        items=[(None,str(i),p,"","https://example.org",[]) for p in labels for i in range(100)]
+        result=select_balanced(items,250,labels,0,{"Universities":100})
+        self.assertLessEqual(sum(x[2] in ("Universities","Colleges") for x in result),63)
+        self.assertEqual(set(x[2] for x in result),set(labels))
+        self.assertLessEqual(max(sum(x[2]==p for x in result) for p in labels),21)
+    def test_public_directory_organization_links(self):
+        soup=BeautifulSoup('<a href="https://example.org/">Благодійний фонд Надія</a><a href="https://facebook.com/name">Благодійний фонд Інший</a><a href="https://other.org/">Іван Іванов</a>',"html.parser")
+        rows=directory_links(soup,"https://vboabu.org.ua/abumembers","charity",{"NGO-03":"Благодійні фонди"})
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0][2],"Благодійні фонди")
