@@ -57,10 +57,10 @@ def select_reference(page, cat):
         "status":"REFERENCE_REVIEW_REQUIRED"
     }
 
-def search_category(session, cat, offset=0):
+def search_category(session, cat, offset=0, limit=10):
     params={"action":"query","format":"json","formatversion":2,"maxlag":5,
         "generator":"search","gsrsearch":cat["query"]+" Україна","gsrnamespace":0,
-        "gsrlimit":10,"gsroffset":offset,"prop":"pageprops|pageterms","wbptterms":"description"}
+        "gsrlimit":max(1,min(50,limit)),"gsroffset":offset,"prop":"pageprops|pageterms","wbptterms":"description"}
     response=session.get(API,params=params,headers=HEADERS,timeout=(8,18))
     if response.status_code in (429,503):
         raise RuntimeError("SOURCE_PAUSE")
