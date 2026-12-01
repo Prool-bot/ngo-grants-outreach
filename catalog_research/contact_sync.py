@@ -436,6 +436,32 @@ SEEDS=[
     ("Райффайзен Банк","FIN-01","https://raiffeisen.ua/kontakty"),
     ("SoftServe Business Systems","MED-11","https://softservebs.com/ua/contact-us/"),
     ("Sigma Software","MED-11","https://sigma.software/about/our-offices-and-contacts?country=Ukraine"),
+    # Publisher association public member list: candidate websites only.
+    ("Фоліо","ART-10","https://folio.com.ua/"),
+    ("АДЕФ-Україна","ART-10","https://www.adef.com.ua/"),
+    ("Ніка-центр","ART-10","https://www.nika-centre.kiev.ua/"),
+    ("BookChef","ART-10","https://bookchef.ua/"),
+    ("Знання України","ART-10","https://www.znannia.info/"),
+    ("Art Nation Publishing","ART-10","https://artnationpublishing.com/"),
+    ("ДивоГра","ART-10","https://www.dyvogra.com/"),
+    ("Гімназія","ART-10","https://www.gymnasia.com.ua/"),
+    ("Форум видавців","ART-09","https://bookforum.ua/"),
+    ("Книгоноша","ART-10","https://www.knigonosha.com/"),
+    ("Медицина","ART-10","https://www.medpublish.com.ua/"),
+    ("Грамота","ART-10","https://www.gramota.kiev.ua/"),
+    ("Весна","ART-10","https://vesna-books.com.ua/"),
+    ("Авіаз","ART-10","https://www.aviaz.com.ua/"),
+    ("Академія","ART-10","https://www.academia-pc.com.ua/"),
+    ("Балтія-Друк","ART-10","https://www.baltia.com.ua/"),
+    ("Арій","ART-10","https://www.ariy.com.ua/"),
+    ("Букрек","ART-10","https://www.bukrek.net/"),
+    ("Оріон","ART-10","https://www.orioncentr.com.ua/"),
+    ("ПЕТ","ART-10","https://petbooks.com.ua/"),
+    ("Знання","ART-10","https://www.znannia.com.ua/"),
+    ("Підручники і посібники","ART-10","https://www.pp-books.com.ua/"),
+    ("Саміт-книга","ART-10","https://sbook.com.ua/"),
+    ("Перун","ART-10","https://perun.com.ua/"),
+    ("Видавничий дім Освіта","ART-10","https://www.osvita-dim.com.ua/"),
 ]
 
 def rotate(seq, offset):
@@ -483,9 +509,9 @@ def reference_candidates(api,meta,session,known_names,limit,labels,day):
         catgroups[cat["group"]].append(cat)
     queried=0
     for g,items in catgroups.items():
-        for cat in rotate(items,day*3)[:3]:
+        for cat in rotate(items,day*5)[:5]:
             try:
-                _,found=search_category(session,cat,offset=((day//max(1,len(items)//2))%5)*10)
+                _,found=search_category(session,cat,offset=((day//max(1,(len(items)+4)//5))%5)*10)
                 queried+=1
                 refs.extend((r["source_id"],r["title"],r["category"]) for r in found if key(r["title"]) not in known_names and not EXCLUDED.search(r["title"]+" "+r["category"]))
             except (requests.RequestException,RuntimeError,ValueError):
@@ -571,10 +597,50 @@ def state_requests(props,data,history,changes):
         result.append({"updateCells":{"start":{"sheetId":props["sheetId"],"rowIndex":len(data),"columnIndex":0},"rows":fresh,"fields":"userEnteredValue"}})
     return result
 
+COLLECTION_SLOTS=(dt.time(9,30),dt.time(11,30),dt.time(14,30),dt.time(16,30))
+
+def collection_slot(now):
+    if now.weekday()>=5 or now.time()>=dt.time(19,0):
+        return None
+    return next((i for i in range(len(COLLECTION_SLOTS)-1,-1,-1) if now.time()>=COLLECTION_SLOTS[i]),None)
+
+def select_balanced(items, limit, labels, day, coverage):
+    grouped=defaultdict(list)
+    for item in items:
+        grouped[labels[item[2]].split("-")[0]].append(item)
+    groups=rotate(sorted(grouped),day)
+    group_counts=Counter()
+    for profile,n in coverage.items():
+        if profile in labels:
+            group_counts[labels[profile].split("-")[0]]+=n
+    groups.sort(key=lambda g:group_counts[g])
+    queues={g:deque(balanced(grouped[g],day,coverage)) for g in groups}
+    result=[]
+    per_category=Counter()
+    per_group=Counter()
+    category_cap=max(12,(limit+11)//12)
+    group_cap=max(25,(limit+3)//4)
+    while groups and len(result)<limit:
+        for g in list(groups):
+            q=queues[g]
+            while q and per_category[q[0][2]]>=category_cap:
+                q.popleft()
+            if not q or per_group[g]>=group_cap:
+                groups.remove(g)
+                continue
+            x=q.popleft()
+            result.append(x)
+            per_category[x[2]]+=1
+            per_group[g]+=1
+            if len(result)>=limit:
+                break
+    return result
+
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--limit",type=int,default=100,help="New candidate research budget, not an acceptance cap")
+    p.add_argument("--limit",type=int,default=250,help="New candidate research budget, not an acceptance cap")
     p.add_argument("--enrich-limit",type=int,default=40)
+    p.add_argument("--workers",type=int,choices=range(1,11),default=10)
     args=p.parse_args()
     from google.oauth2.service_account import Credentials
     from googleapiclient.discovery import build
@@ -614,19 +680,21 @@ def main():
                 if r:
                     blocked_emails.update(email_key(e) for e in EMAIL.findall(str(r[0])))
     known_hosts={host(r[9]) for r in rows if r[9]}
-    day=dt.date.today().toordinal()
     categories_by_code={v:k for k,v in labels.items()}
     now=dt.datetime.now(ZoneInfo("Europe/Istanbul"))
     local_date=now.date()
     stamp=local_date.isoformat()
     event=os.environ.get("GITHUB_EVENT_NAME","")
-    if event=="workflow_run" and (local_date.weekday()>=5 or not (dt.time(9,30)<=now.time()<dt.time(19,0))):
+    slot=collection_slot(now)
+    if event in ("schedule","workflow_run") and slot is None:
         print("CONTACT_CATALOG_SKIP outside_business_window",stamp,flush=True)
         return
     state_props,state_data,history=load_state(api,meta)
-    if event in ("schedule","workflow_run") and history.get("DAILY",["","","","",""])[4]==stamp:
-        print("CONTACT_CATALOG_SKIP already_completed_today",stamp,flush=True)
+    slot_key="SLOT:"+str(slot+1) if slot is not None else None
+    if event in ("schedule","workflow_run") and history.get(slot_key,["","","","",""])[4]==stamp:
+        print("CONTACT_CATALOG_SKIP already_completed_slot",stamp,slot+1,flush=True)
         return
+    day=local_date.toordinal()*4+(slot if slot is not None else 3)
     state_changes={}
     run_id=os.environ.get("GITHUB_RUN_ID","manual")
     def remember(mode,site,profile,reason,days):
@@ -653,7 +721,7 @@ def main():
         refs,queried,refs_considered=reference_candidates(api,meta,ref_session,known_names,args.limit,labels,day)
     # New discovery has its own budget; it cannot be consumed by existing records.
     coverage=Counter(r[6] for r in rows if r[6])
-    pool=balanced(seeds+rotate(refs,day)+rotate(new,day),day,coverage)
+    pool=seeds+rotate(refs,day)+rotate(new,day)
     seen_names=set(known_names)
     seen_hosts=set(known_hosts)
     discovery=[]
@@ -673,7 +741,7 @@ def main():
     todo=[x for x in rotate(todo,day) if available_for_attempt(history,state_key("enrich",x[4]),stamp)]
     todo.sort(key=lambda x:bool(x[5][3]))
     todo=todo[:args.enrich_limit]
-    discovery=discovery[:args.limit]
+    discovery=select_balanced(discovery,args.limit,labels,day,coverage)
     # Parallelism across distinct organizations, each with its own session and per-site robots cache.
     work=discovery+todo
     appended=[]
@@ -684,7 +752,7 @@ def main():
     changed_rows=set()
     phones_added=0
     new_with_city=0
-    with ThreadPoolExecutor(max_workers=6) as executor:
+    with ThreadPoolExecutor(max_workers=args.workers) as executor:
         for item,result,fetched in executor.map(discover_one,work):
             i,name,profile,known,site,old=item
             checked+=int(fetched)
@@ -762,17 +830,21 @@ def main():
     if len(existing)+len(appended)>1:
         requests_out.append({"sortRange":{"range":{"sheetId":tab,"startRowIndex":1,"endRowIndex":len(existing)+len(appended),"startColumnIndex":0,"endColumnIndex":10},"sortSpecs":[{"dimensionIndex":5,"sortOrder":"ASCENDING"},{"dimensionIndex":0,"sortOrder":"ASCENDING"}]}})
     updated_cells=sum("updateCells" in r for r in requests_out)-bool(appended)
-    state_changes["DAILY"]=["DAILY","","","completed",stamp,run_id]
+    if slot_key:
+        state_changes[slot_key]=[slot_key,"","","completed",stamp,run_id]
     requests_out.extend(state_requests(state_props,state_data,history,state_changes))
     if requests_out:
-        # Guard against changes made while researching. No stale-row writes.
-        if read(api,SID,working_title,"A1:J"+str(props["gridProperties"]["rowCount"]))!=existing:
+        # Resolve by stable ID again, so a tab rename never leaves a stale A1 title.
+        current=api.get(spreadsheetId=SID,fields="sheets(properties)").execute()
+        latest=next(s["properties"] for s in current["sheets"] if s["properties"]["sheetId"]==WORKING_SHEET_ID)
+        working_title=latest["title"]
+        if latest["gridProperties"]["rowCount"]!=props["gridProperties"]["rowCount"] or read(api,SID,working_title,"A1:J"+str(latest["gridProperties"]["rowCount"]))!=existing:
             raise RuntimeError("Contact table changed during research; retry next run")
         api.batchUpdate(spreadsheetId=SID,body={"requests":requests_out}).execute()
     final=read(api,SID,working_title,"A1:J"+str(max(props["gridProperties"]["rowCount"],len(existing)+len(appended))))
     if final[0]!=HEADER or len(final)<len(existing)+len(appended):
         raise RuntimeError("Readback failed")
-    metrics={"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
+    metrics={"slot":slot+1 if slot is not None else 0,"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
     print("CONTACT_CATALOG",*(str(k)+" "+str(v) for k,v in metrics.items()),flush=True)
     print("CONTACT_CATALOG_REASONS",json.dumps(dict(counts),ensure_ascii=False,sort_keys=True),flush=True)
     print("CONTACT_CATALOG_CATEGORIES",json.dumps(dict(accepted_categories),sort_keys=True),flush=True)
