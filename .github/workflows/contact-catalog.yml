@@ -5,6 +5,8 @@ on:
     paths:
       - 'catalog_research/contact_sync.py'
       - 'catalog_research/test_contact_sync.py'
+      - 'catalog_research/run.py'
+      - 'catalog_research/categories.json'
       - '.github/workflows/contact-catalog.yml'
   workflow_dispatch:
   workflow_run:
