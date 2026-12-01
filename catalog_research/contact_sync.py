@@ -22,7 +22,9 @@ import requests
 from bs4 import BeautifulSoup
 
 SID = "1vILlO0NL4MUahv7zThKMIHud9mvWd0m8p5BWFyvLu28"
-TITLE = "Індивідуальні контакти"
+TITLE = "Контрагенти"
+WORKING_SHEET_ID = 210000014
+ARCHIVE_SHEET_ID = 833362894
 STATE_TITLE = "Стан збору контактів"
 STATE_HEADER = ["Ключ","Повторити після (ISO)","Категорія","Результат","Остання перевірка","ID прогону"]
 HEADER = ["Назва організації","Профіль діяльності","Email","Телефон","Місто","Код категорії","Категорія","Короткий опис діяльності","Статус контакту","Сайт / офіційна сторінка"]
@@ -582,16 +584,18 @@ def main():
     creds=Credentials.from_service_account_info(info,scopes=["https://www.googleapis.com/auth/spreadsheets"])
     api=build("sheets","v4",credentials=creds,cache_discovery=False).spreadsheets()
     meta=api.get(spreadsheetId=SID,fields="sheets(properties)").execute()
-    props=next(s["properties"] for s in meta["sheets"] if s["properties"]["title"]==TITLE)
+    props=next(s["properties"] for s in meta["sheets"] if s["properties"]["sheetId"]==WORKING_SHEET_ID)
     tab=props["sheetId"]
-    existing=read(api,SID,TITLE,"A1:J"+str(props["gridProperties"]["rowCount"]))
+    working_title=props["title"]
+    existing=read(api,SID,working_title,"A1:J"+str(props["gridProperties"]["rowCount"]))
     if existing[0]!=HEADER:
         raise ValueError("Unexpected contact table headers")
     from catalog_research.run import load_categories
     categories=load_categories()
     labels={x["label"]:x["code"] for x in categories}
     category_by_label={x["label"]:x for x in categories}
-    crm=read(api,SID,"Контрагенти","A1:E1000")
+    archive=next(s["properties"] for s in meta["sheets"] if s["properties"]["sheetId"]==ARCHIVE_SHEET_ID)
+    crm=read(api,SID,archive["title"],"A1:E"+str(archive["gridProperties"]["rowCount"]))
     if crm[0][:5]!=["ID","Організація","Сектор","Email","Раніше зазначене джерело"]:
         raise ValueError("Unexpected historical source headers")
     candidate_props=next(s["properties"] for s in meta["sheets"] if s["properties"]["title"]=="Кандидати")
@@ -601,7 +605,14 @@ def main():
     sources={email_key(r[3]):r[4] for row in crm[1:] if (r:=pad(row,5))[3] and r[4]}
     rows=[pad(r,10) for r in existing[1:]]
     known_names={key(r[0]) for r in rows if r[0]}
-    known_emails={email_key(r[2]) for r in rows if r[2]}
+    known_emails={email_key(e) for r in rows for e in EMAIL.findall(r[2] or "")}
+    blocked_emails=set()
+    for title in ("Недійсні","Повернення"):
+        source_tab=next((s["properties"] for s in meta["sheets"] if s["properties"]["title"]==title),None)
+        if source_tab:
+            for r in read(api,SID,title,"A1:A"+str(source_tab["gridProperties"]["rowCount"]))[1:]:
+                if r:
+                    blocked_emails.update(email_key(e) for e in EMAIL.findall(str(r[0])))
     known_hosts={host(r[9]) for r in rows if r[9]}
     day=dt.date.today().toordinal()
     categories_by_code={v:k for k,v in labels.items()}
@@ -629,7 +640,7 @@ def main():
         if (not all(r[:5]) or not r[9]) and not EXCLUDED.search(r[0]+" "+r[1]):
             site=r[9] or sources.get(email_key(r[2]),"")
             if site and site.startswith(("https://","http://")):
-                todo.append((i,r[0],r[1],r[2],site,r))
+                todo.append((i,r[0],r[1],next(iter(EMAIL.findall(r[2] or "")),""),site,r))
     new=[]
     for row in candidates[1:]:
         r=pad(row,6)
@@ -688,7 +699,7 @@ def main():
                 for col,label in [(2,"email"),(3,"phone"),(4,"city")]:
                     if not old[col] and label in result:
                         value,url=result[label]
-                        if col==2 and email_key(value) in known_emails:
+                        if col==2 and email_key(value) in known_emails|blocked_emails:
                             continue
                         put(i,col,value,url);changed_rows.add(i)
                         if col==3:
@@ -707,6 +718,9 @@ def main():
             if not result.get("phone"):
                 counts["missing_org_phone"]+=1
             if not eligible_new(result):
+                continue
+            if email_key(result["email"][0]) in blocked_emails:
+                counts["historical_bounce_email"]+=1
                 continue
             proposed_profile=profile
             profile,classification=classify_candidate(name,profile,result,categories)
@@ -752,10 +766,10 @@ def main():
     requests_out.extend(state_requests(state_props,state_data,history,state_changes))
     if requests_out:
         # Guard against changes made while researching. No stale-row writes.
-        if read(api,SID,TITLE,"A1:J"+str(props["gridProperties"]["rowCount"]))!=existing:
+        if read(api,SID,working_title,"A1:J"+str(props["gridProperties"]["rowCount"]))!=existing:
             raise RuntimeError("Contact table changed during research; retry next run")
         api.batchUpdate(spreadsheetId=SID,body={"requests":requests_out}).execute()
-    final=read(api,SID,TITLE,"A1:J"+str(max(props["gridProperties"]["rowCount"],len(existing)+len(appended))))
+    final=read(api,SID,working_title,"A1:J"+str(max(props["gridProperties"]["rowCount"],len(existing)+len(appended))))
     if final[0]!=HEADER or len(final)<len(existing)+len(appended):
         raise RuntimeError("Readback failed")
     metrics={"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
