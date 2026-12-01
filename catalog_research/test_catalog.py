@@ -89,3 +89,64 @@ class SheetsProfileTests(unittest.TestCase):
         snapshot["references"]*=2
         with self.assertRaises(ValueError):
             profile_rows(snapshot)
+
+
+class SectorRetryTests(unittest.TestCase):
+    def test_transient_http_retry(self):
+        from unittest.mock import Mock,patch
+        import requests
+        from catalog_research.sector_resources import get
+        session=Mock()
+        error=requests.Response()
+        error.status_code=503
+        error.headers["Retry-After"]="3"
+        error.url="https://musicbrainz.org/ws/2/event"
+        ok=Mock()
+        ok.json.return_value={"events":[]}
+        session.get.side_effect=[error,ok]
+        with patch("catalog_research.sector_resources.time.sleep") as sleep:
+            self.assertEqual(get(session,error.url,{}),{"events":[]})
+            sleep.assert_called_once_with(3.0)
+        self.assertEqual(session.get.call_count,2)
+
+    def test_permanent_error_no_retry(self):
+        from unittest.mock import Mock,patch
+        import requests
+        from catalog_research.sector_resources import get,error_detail
+        response=requests.Response()
+        response.status_code=403
+        response.url="https://api.crossref.org/works"
+        session=Mock()
+        session.get.return_value=response
+        with patch("catalog_research.sector_resources.time.sleep") as sleep:
+            with self.assertRaises(requests.exceptions.HTTPError) as caught:
+                get(session,response.url,{})
+            sleep.assert_not_called()
+        self.assertEqual(session.get.call_count,1)
+        self.assertEqual(error_detail(caught.exception),"HTTPError: HTTP 403")
+
+    def test_long_retry_after_defers(self):
+        from unittest.mock import Mock,patch
+        import requests
+        from catalog_research.sector_resources import get
+        response=requests.Response()
+        response.status_code=429
+        response.headers["Retry-After"]="120"
+        response.url="https://api.crossref.org/works"
+        session=Mock()
+        session.get.return_value=response
+        with patch("catalog_research.sector_resources.time.sleep") as sleep:
+            with self.assertRaises(requests.exceptions.HTTPError):
+                get(session,response.url,{})
+            sleep.assert_not_called()
+        self.assertEqual(session.get.call_count,1)
+
+    def test_optional_degradation_not_total_failure(self):
+        from catalog_research.sector_resources import sector_exit_code
+        good={"source":"TED","status":"OK"}
+        bad={"source":"MusicBrainz","status":"ERROR"}
+        delayed={"source":"Crossref-works","status":"DEFERRED"}
+        self.assertEqual(sector_exit_code([good]),0)
+        self.assertEqual(sector_exit_code([good,bad,delayed]),2)
+        self.assertEqual(sector_exit_code([bad,delayed]),1)
+        self.assertEqual(sector_exit_code([good,{"source":"HDX","status":"ERROR"}]),1)
