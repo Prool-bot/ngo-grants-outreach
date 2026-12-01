@@ -464,6 +464,60 @@ SEEDS=[
     ("Видавничий дім Освіта","ART-10","https://www.osvita-dim.com.ua/"),
 ]
 
+DIRECTORY_SOURCES=(
+    ("https://vboabu.org.ua/abumembers","charity"),
+    ("https://upba.org.ua/index.php/uk/upa/vydavnytstva","publishers"),
+)
+
+def directory_links(soup, base, kind, labels_by_code):
+    # Only organization names and candidate official URLs; no contacts from directories.
+    leads=[]
+    def add(name,site,code):
+        name=re.sub(r"\s+"," ",name).strip(" ;.").strip()
+        if not name or len(name)>200 or code not in labels_by_code or EXCLUDED.search(name+" "+site):
+            return
+        if not site.startswith(("http://","https://")) or host(site)==host(base) or not host(site) or any(host(site)==s or host(site).endswith("."+s) for s in SOCIAL):
+            return
+        leads.append((None,name,labels_by_code[code],"",site,[""]*10))
+    if kind=="charity":
+        for a in soup.select("a[href]"):
+            name=a.get_text(" ",strip=True)
+            if re.search(r"благодійн\w*\s+фонд",name,re.I):
+                code="NGO-03"
+            elif re.search(r"благодійн\w*\s+організаці",name,re.I):
+                code="NGO-02"
+            elif re.search(r"ресурсн\w*\s+центр",name,re.I):
+                code="NGO-11"
+            elif re.search(r"громадськ\w*\s+організаці",name,re.I):
+                code="NGO-01"
+            else:
+                continue
+            add(name,urljoin(base,a["href"]),code)
+    elif kind=="publishers":
+        for heading in soup.select("h2,h3,h4"):
+            if not heading.select_one("a[href]"):
+                continue
+            name=heading.get_text(" ",strip=True)
+            for node in heading.find_all_next(["h2","h3","h4","a"],limit=12):
+                if node.name in ("h2","h3","h4"):
+                    break
+                url=urljoin(base,node.get("href",""))
+                # The member directory displays the official website as a literal URL.
+                if re.match(r"^(https?://|www\.)",node.get_text(" ",strip=True),re.I):
+                    add(name,url,"ART-10")
+                    break
+    seen=set()
+    return [x for x in leads if not (host(x[4]) in seen or seen.add(host(x[4])))]
+
+def directory_candidates(session, labels_by_code):
+    result=[]
+    for url,kind in DIRECTORY_SOURCES:
+        response=fetch(session,url,url)
+        if response is not None and response.status_code==200 and "html" in response.headers.get("content-type","").lower():
+            result.extend(directory_links(BeautifulSoup(response.content,"html.parser"),response.url,kind,labels_by_code))
+        time.sleep(.4)
+    return result
+
 def rotate(seq, offset):
     return seq[offset%len(seq):]+seq[:offset%len(seq)] if seq else []
 
@@ -719,9 +773,10 @@ def main():
     with requests.Session() as ref_session:
         ref_session.headers["User-Agent"]=UA
         refs,queried,refs_considered=reference_candidates(api,meta,ref_session,known_names,args.limit,labels,day)
+        directory_leads=directory_candidates(ref_session,categories_by_code)
     # New discovery has its own budget; it cannot be consumed by existing records.
     coverage=Counter(r[6] for r in rows if r[6])
-    pool=seeds+rotate(refs,day)+rotate(new,day)
+    pool=directory_leads+seeds+rotate(refs,day)+rotate(new,day)
     seen_names=set(known_names)
     seen_hosts=set(known_hosts)
     discovery=[]
@@ -844,7 +899,7 @@ def main():
     final=read(api,SID,working_title,"A1:J"+str(max(props["gridProperties"]["rowCount"],len(existing)+len(appended))))
     if final[0]!=HEADER or len(final)<len(existing)+len(appended):
         raise RuntimeError("Readback failed")
-    metrics={"slot":slot+1 if slot is not None else 0,"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
+    metrics={"slot":slot+1 if slot is not None else 0,"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"directory_leads":len(directory_leads),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
     print("CONTACT_CATALOG",*(str(k)+" "+str(v) for k,v in metrics.items()),flush=True)
     print("CONTACT_CATALOG_REASONS",json.dumps(dict(counts),ensure_ascii=False,sort_keys=True),flush=True)
     print("CONTACT_CATALOG_CATEGORIES",json.dumps(dict(accepted_categories),sort_keys=True),flush=True)
