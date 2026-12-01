@@ -462,6 +462,35 @@ SEEDS=[
     ("Саміт-книга","ART-10","https://sbook.com.ua/"),
     ("Перун","ART-10","https://perun.com.ua/"),
     ("Видавничий дім Освіта","ART-10","https://www.osvita-dim.com.ua/"),
+    # BISC public member list; candidate official websites, not confirmed contacts.
+    ("Бізнес-школа Smart People","EDU-04","https://smartpeople.ua/"),
+    ("Клуб Ділових Людей Україна","BUS-03","https://bc-club.org.ua/"),
+    ("Київська торгово-промислова палата","BUS-02","https://kiev-chamber.org.ua/"),
+    ("Business People Club","BUS-03","https://bpc.in.ua/"),
+    ("Дніпропетровська торгово-промислова палата","BUS-02","https://dcci.ua/"),
+    ("PPV Knowledge Networks","DEV-01","https://www.ppv.net.ua/"),
+    ("Чернігівська регіональна торгово-промислова палата","BUS-02","https://www.chamber.cn.ua/"),
+    ("Донецька торгово-промислова палата","BUS-02","https://donetskcci.com/"),
+    ("Миколаївський регіональний центр підтримки бізнесу","BUS-15","https://biz.mk.ua/"),
+    ("Харківська торгово-промислова палата","BUS-02","https://www.kcci.kharkov.ua/uk"),
+    ("Агенція сталого розвитку ASTAR","DEV-01","https://www.astar.agency/"),
+    # APITU historical directory: each website must still pass current official-site verification.
+    ("e-consulting","MED-13","https://crm.ua/"),
+    ("IT-Solutions","MED-11","https://it-solutions.ua/"),
+    ("KPMG Україна","BUS-10","https://kpmg.ua/"),
+    ("Softico","MED-11","https://www.softico.com.ua/"),
+    ("Soft Xpansion Ukraine","MED-16","https://www.sx-ua.com/"),
+    ("TechExpert","MED-11","https://www.techexpert.ua/"),
+    ("VERNA","MED-11","https://www.verna.com.ua/"),
+    ("Juscutum","BUS-08","https://juscutum.com/uk"),
+    ("EDG Group","MED-11","https://www.edg.com.ua/"),
+    ("ELKO","MED-11","https://www.elko.kiev.ua/"),
+    ("ERC","MED-11","https://www.erc.ua/"),
+    ("MUK","MED-11","https://www.muk.ua/"),
+    ("Navigator","MED-11","https://www.navigator.ua/"),
+    ("SI BIS","MED-11","https://www.sibis.com.ua/"),
+    ("MONT","MED-11","https://www.mont.ua/"),
+    ("Competera","MED-12","https://www.competera.com.ua/"),
 ]
 
 DIRECTORY_SOURCES=(
@@ -565,7 +594,7 @@ def reference_candidates(api,meta,session,known_names,limit,labels,day):
     for g,items in catgroups.items():
         for cat in rotate(items,day*5)[:5]:
             try:
-                _,found=search_category(session,cat,offset=((day//max(1,(len(items)+4)//5))%5)*10)
+                _,found=search_category(session,cat,offset=((day//max(1,(len(items)+4)//5))%5)*20,limit=20)
                 queried+=1
                 refs.extend((r["source_id"],r["title"],r["category"]) for r in found if key(r["title"]) not in known_names and not EXCLUDED.search(r["title"]+" "+r["category"]))
             except (requests.RequestException,RuntimeError,ValueError):
@@ -574,7 +603,19 @@ def reference_candidates(api,meta,session,known_names,limit,labels,day):
     seen=set()
     refs=[r for r in refs if not (r[0] in seen or seen.add(r[0])) and r[1].casefold()!=r[2].casefold()]
     # Rotate the source pool and use Wikidata's documented 50-entity maximum per request.
-    refs=rotate(refs,day*max(1,limit))[:max(50,limit*3)]
+    # Retain diversity in the Wikidata lookup budget as well as the final website budget.
+    by_profile=defaultdict(deque)
+    for ref in rotate(refs,day):
+        by_profile[ref[2]].append(ref)
+    ordered=[]
+    profiles=rotate(sorted(by_profile),day)
+    while profiles and len(ordered)<max(50,limit*4):
+        for profile in profiles:
+            ordered.append(by_profile[profile].popleft())
+            if len(ordered)>=max(50,limit*4):
+                break
+        profiles=[p for p in profiles if by_profile[p]]
+    refs=ordered
     def claims(e,p):
         return [s.get("mainsnak",{}).get("datavalue",{}).get("value") for s in e.get("claims",{}).get(p,[]) if s.get("rank")!="deprecated"]
     result=[]
@@ -796,6 +837,7 @@ def main():
     todo=[x for x in rotate(todo,day) if available_for_attempt(history,state_key("enrich",x[4]),stamp)]
     todo.sort(key=lambda x:bool(x[5][3]))
     todo=todo[:args.enrich_limit]
+    eligible_pool=len(discovery)
     discovery=select_balanced(discovery,args.limit,labels,day,coverage)
     # Parallelism across distinct organizations, each with its own session and per-site robots cache.
     work=discovery+todo
@@ -899,7 +941,7 @@ def main():
     final=read(api,SID,working_title,"A1:J"+str(max(props["gridProperties"]["rowCount"],len(existing)+len(appended))))
     if final[0]!=HEADER or len(final)<len(existing)+len(appended):
         raise RuntimeError("Readback failed")
-    metrics={"slot":slot+1 if slot is not None else 0,"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"directory_leads":len(directory_leads),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
+    metrics={"slot":slot+1 if slot is not None else 0,"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"directory_leads":len(directory_leads),"eligible_pool":eligible_pool,"seed_leads":len(seeds),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
     print("CONTACT_CATALOG",*(str(k)+" "+str(v) for k,v in metrics.items()),flush=True)
     print("CONTACT_CATALOG_REASONS",json.dumps(dict(counts),ensure_ascii=False,sort_keys=True),flush=True)
     print("CONTACT_CATALOG_CATEGORIES",json.dumps(dict(accepted_categories),sort_keys=True),flush=True)
