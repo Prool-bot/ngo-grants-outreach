@@ -14,8 +14,12 @@ on:
   schedule:
     - cron: '30 6 * * 1-5'
     - cron: '47 6 * * 1-5'
-    - cron: '17 7 * * 1-5'
-    - cron: '43 9 * * 1-5'
+    - cron: '30 8 * * 1-5'
+    - cron: '47 8 * * 1-5'
+    - cron: '30 11 * * 1-5'
+    - cron: '47 11 * * 1-5'
+    - cron: '30 13 * * 1-5'
+    - cron: '47 13 * * 1-5'
 permissions:
   contents: read
 concurrency:
@@ -37,4 +41,4 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           CRM_ID: ${{ secrets.CRM_ID }}
-        run: python -m catalog_research.contact_sync --limit 160 --enrich-limit 40
+        run: python -m catalog_research.contact_sync --limit 250 --enrich-limit 40 --workers 10
