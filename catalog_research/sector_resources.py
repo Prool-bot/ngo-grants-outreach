@@ -7,6 +7,8 @@ from datetime import date,timedelta,datetime,timezone
 import json
 from pathlib import Path
 import re
+import time
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 import requests
 from catalog_research.run import HEADERS,write_csv
@@ -69,10 +71,48 @@ def ted(s, topic, codes, today):
             result.append(r)
     return result
 
+OPTIONAL_SOURCES={"MusicBrainz","Crossref-works"}
+RETRYABLE={408,429,500,502,503,504}
+
+def retry_delay(response, attempt):
+    fallback=2**(attempt+1)
+    if response is None:
+        return fallback
+    value=response.headers.get("Retry-After","")
+    try:
+        delay=float(value)
+    except (ValueError,TypeError):
+        try:
+            delay=(parsedate_to_datetime(value)-datetime.now(timezone.utc)).total_seconds()
+        except (ValueError,TypeError,OverflowError):
+            delay=fallback
+    return max(fallback,delay)
+
+def error_detail(exc):
+    response=getattr(exc,"response",None)
+    if response is not None:
+        return f"{type(exc).__name__}: HTTP {response.status_code}"
+    return type(exc).__name__
+
 def get(s,url,params):
-    resp=s.get(url,params=params,headers=HEADERS,timeout=(8,22))
-    resp.raise_for_status()
-    return resp.json()
+    # Sequential access; bounded retries only for temporary network/HTTP errors.
+    # Honor Retry-After; if the requested pause is long, defer until another run.
+    for attempt in range(3):
+        response=None
+        try:
+            response=s.get(url,params=params,headers=HEADERS,timeout=(8,22))
+            response.raise_for_status()
+            return response.json()
+        except (requests.exceptions.Timeout,requests.exceptions.ConnectionError,requests.exceptions.HTTPError) as exc:
+            response=getattr(exc,"response",None)
+            if response is not None and response.status_code not in RETRYABLE:
+                raise
+            delay=retry_delay(response,attempt)
+            if attempt==2 or delay>60:
+                raise
+            print("SECTOR_RETRY",url.split("/")[2],error_detail(exc),"WAIT_SECONDS",round(delay,1),flush=True)
+            time.sleep(delay)
+    raise RuntimeError("Retry loop exhausted")
 
 def hdx(s,topic,query):
     data=get(s,HDX,{"q":query,"fq":"groups:ukr","rows":10,"sort":"metadata_modified desc"})
@@ -148,13 +188,17 @@ def run(output,previous,offset):
         paused=set()
         for source,topic,action in actions:
             state={"source":source,"topic":topic,"status":"NOT_ATTEMPTED","found":0}
-            if source not in paused:
+            if source in paused:
+                state.update(status="DEFERRED",error="Source temporarily unavailable; retained previous records")
+            else:
                 try:
+                    if source in OPTIONAL_SOURCES:
+                        time.sleep(1.1)
                     found=action()
                     records.extend(found)
                     state.update(status="OK",found=len(found))
                 except Exception as exc:
-                    state.update(status="ERROR",error=type(exc).__name__)
+                    state.update(status="ERROR",error=error_detail(exc))
                     if isinstance(exc,requests.exceptions.RequestException):
                         paused.add(source)
             stats.append(state)
@@ -169,7 +213,15 @@ def run(output,previous,offset):
     counts=Counter(t for r in combined for t in r["topics"])
     write_csv(output/"sector_coverage.csv",["topic","cumulative"],[{"topic":t,"cumulative":counts[t]} for t in sorted({s["topic"] for s in stats})])
     print("SECTOR_CUMULATIVE",len(combined),"NEW",len(combined)-len(prior),"TOPICS",len(counts),"CONFIGURED",len(stats))
-    return 0 if all(x["status"]=="OK" for x in stats) else 1
+    return sector_exit_code(stats)
+
+def sector_exit_code(stats):
+    failed=[x for x in stats if x["status"]!="OK"]
+    if not failed:
+        return 0
+    if any(x["status"]=="OK" for x in stats) and all(x["source"] in OPTIONAL_SOURCES for x in failed):
+        return 2
+    return 1
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
