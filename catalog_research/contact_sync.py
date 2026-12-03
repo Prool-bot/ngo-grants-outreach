@@ -23,6 +23,7 @@ from bs4 import BeautifulSoup
 
 SID = "1vILlO0NL4MUahv7zThKMIHud9mvWd0m8p5BWFyvLu28"
 TITLE = "Контрагенти"
+GENERAL_PROFILE = "Загальний пошук"
 WORKING_SHEET_ID = 210000014
 ARCHIVE_SHEET_ID = 833362894
 STATE_TITLE = "Стан збору контактів"
@@ -320,7 +321,41 @@ def category_match(code, text, query):
     stems=[w[:max(3,len(w)-3)] for w in words if len(w)>=3]
     return bool(stems) and all(re.search(r"\b"+re.escape(w),text.casefold()) for w in stems)
 
+def classify_general(name,result,categories):
+    """Discover first, then verify identity and activity on the official site."""
+    evidence=result.get("evidence",("",""))[0]
+    if not evidence:
+        return "", "no_site_profile_evidence"
+    if EXCLUDED.search(name+" "+evidence) or ANIMAL.search(name+" "+evidence):
+        return "", "excluded_direction"
+    stop={"центр","компанія","організація","україна","український","українська","офіційний","сайт","магазин","державний","національний","фонд","благодійний","школа","університет","послуги","товари","official","company","ukraine","center"}
+    tokens=[t for t in re.findall(r"[а-яіїєґa-z0-9]+",name.casefold()) if len(t)>=3 and t not in stop]
+    if not tokens or not any(key(t) in key(evidence) for t in tokens):
+        return "", "broad_identity_unconfirmed"
+    matched=[]
+    for cat in categories:
+        code=cat["code"]
+        # Generic mentions do not prove grantmaking or procurement activity.
+        if code in ("NGO-17","NGO-18","NGO-19","NGO-20","FIN-11","DEV-14"):
+            continue
+        if not category_match(code,evidence,cat["query"]):
+            continue
+        words=re.findall(r"[а-яіїєґa-z0-9]+",cat["query"].casefold())
+        name_match=category_match(code,name,cat["query"])
+        if code not in CATEGORY_RULES and len([w for w in words if len(w)>=3])<2 and not name_match:
+            continue
+        matched.append(((4 if name_match else 0)+(2 if code in CATEGORY_RULES else 0),cat))
+    if not matched:
+        return "", "outside_classifier"
+    best=max(score for score,cat in matched)
+    winners=[cat for score,cat in matched if score==best]
+    if len(winners)>1:
+        return "", "broad_category_ambiguous"
+    return winners[0]["label"],"broad_confirmed"
+
 def classify_candidate(name, profile, result, categories):
+    if profile==GENERAL_PROFILE:
+        return classify_general(name,result,categories)
     by_label={c["label"]:c for c in categories}
     cat=by_label.get(profile)
     if not cat:
@@ -547,6 +582,105 @@ def directory_candidates(session, labels_by_code):
         time.sleep(.4)
     return result
 
+# Discovery uses organization names and candidate website URLs only.
+# No map phone/email/address/coordinate fields are copied into the CRM.
+OSM_CENTERS=(
+    (50.45,30.52),(49.84,24.03),(49.99,36.23),(46.48,30.73),
+    (48.46,35.05),(47.84,35.14),(49.23,28.47),(49.59,34.55),
+    (50.91,34.80),(51.50,31.29),(49.44,32.06),(50.25,28.66),
+    (50.62,26.25),(50.75,25.33),(49.55,25.59),(48.92,24.71),
+    (48.62,22.30),(49.42,26.99),(48.29,25.94),(48.51,32.26),
+    (46.98,31.99),(49.07,33.42),(47.91,33.39),(48.68,26.58),
+)
+OSM_API="https://overpass-api.de/api/interpreter"
+WDQS_API="https://query.wikidata.org/sparql"
+
+def general_lead(name,site,source):
+    name=re.sub(r"\s+"," ",str(name or "")).strip()
+    site=str(site or "").strip()
+    if site.startswith("www."):
+        site="https://"+site
+    if not name or len(name)>200 or not site or len(site)>1500 or EXCLUDED.search(name+" "+site):
+        return None
+    try:
+        p=urlsplit(site)
+        h=host(site)
+        if p.scheme not in ("http","https") or not h or p.username or p.password or p.port not in (None,80,443):
+            return None
+        if ";" in site or any(h==s or h.endswith("."+s) for s in SOCIAL):
+            return None
+    except ValueError:
+        return None
+    old=[""]*10
+    old[9]=source
+    return (None,name,GENERAL_PROFILE,"",site,old)
+
+def osm_bbox(day):
+    lat,lon=OSM_CENTERS[day%len(OSM_CENTERS)]
+    tile=(day//len(OSM_CENTERS))%9
+    lat+=(tile//3-1)*.065
+    lon+=(tile%3-1)*.10
+    return f"{lat-.0325:.4f},{lon-.05:.4f},{lat+.0325:.4f},{lon+.05:.4f}"
+
+def osm_leads(session,day):
+    bbox=osm_bbox(day)
+    selector='[~"^(office|shop|amenity|craft|tourism|leisure|healthcare)$"~"."]'
+    query=f'[out:json][timeout:25][bbox:{bbox}];(nwr["name"]["website"]{selector};nwr["name"]["contact:website"]{selector};);out tags 1400;'
+    response=session.get(OSM_API,params={"data":query},timeout=(6,35))
+    response.raise_for_status()
+    result=[]
+    for item in response.json().get("elements",[]):
+        tags=item.get("tags",{})
+        typ=item.get("type")
+        ident=item.get("id")
+        if typ not in ("node","way","relation") or not isinstance(ident,int):
+            continue
+        lead=general_lead(tags.get("name:uk") or tags.get("name"),tags.get("website") or tags.get("contact:website"),f"https://www.openstreetmap.org/{typ}/{ident}")
+        if lead:
+            result.append(lead)
+    return result
+
+def wikidata_general_leads(session,day):
+    offset=(day%16)*400
+    query=f"""SELECT DISTINCT ?item ?site ?name WHERE {{
+      ?item wdt:P17 wd:Q212; wdt:P856 ?site; wdt:P31 ?kind; rdfs:label ?name.
+      ?kind wdt:P279* wd:Q43229.
+      FILTER(LANG(?name)="uk")
+    }} ORDER BY ?item ?site LIMIT 400 OFFSET {offset}"""
+    response=session.get(WDQS_API,params={"query":query,"format":"json"},headers={"Accept":"application/sparql-results+json"},timeout=(6,35))
+    response.raise_for_status()
+    result=[]
+    for binding in response.json().get("results",{}).get("bindings",[]):
+        source=binding.get("item",{}).get("value","")
+        if not re.fullmatch(r"https?://www\.wikidata\.org/entity/Q[1-9]\d*",source):
+            continue
+        lead=general_lead(binding.get("name",{}).get("value",""),binding.get("site",{}).get("value",""),source)
+        if lead:
+            result.append(lead)
+    return result
+
+def broad_candidates(session,day):
+    # One bounded request per source. No repeated requests after throttling.
+    queues=[]
+    counts={}
+    for source,fn in (("OSM",osm_leads),("Wikidata",wikidata_general_leads)):
+        try:
+            found=fn(session,day)
+            counts[source]=len(found)
+            if found:
+                queues.append(deque(rotate(found,day)))
+        except (requests.RequestException,ValueError,TypeError,KeyError) as exc:
+            resp=getattr(exc,"response",None)
+            counts[source]=0
+            print("CONTACT_BROAD_SOURCE",source,type(exc).__name__,getattr(resp,"status_code",""),flush=True)
+    result=[]
+    while queues:
+        for q in queues:
+            result.append(q.popleft())
+        queues=[q for q in queues if q]
+    print("CONTACT_BROAD_DISCOVERY",json.dumps(counts,sort_keys=True),flush=True)
+    return result
+
 def rotate(seq, offset):
     return seq[offset%len(seq):]+seq[:offset%len(seq)] if seq else []
 
@@ -731,6 +865,18 @@ def select_balanced(items, limit, labels, day, coverage):
                 break
     return result
 
+def select_for_research(items,limit,labels,day,coverage):
+    broad=[x for x in items if x[2]==GENERAL_PROFILE]
+    typed=[x for x in items if x[2] in labels]
+    typed_budget=min(len(typed),limit//3) if broad else limit
+    first_typed=select_balanced(typed,typed_budget,labels,day,coverage)
+    result=first_typed+broad[:max(0,limit-len(first_typed))]
+    selected={host(x[4]) for x in result}
+    if len(result)<limit:
+        remaining=[x for x in typed if host(x[4]) not in selected]
+        result.extend(balanced(remaining,day,coverage)[:limit-len(result)])
+    return result
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--limit",type=int,default=250,help="New candidate research budget, not an acceptance cap")
@@ -815,9 +961,10 @@ def main():
         ref_session.headers["User-Agent"]=UA
         refs,queried,refs_considered=reference_candidates(api,meta,ref_session,known_names,args.limit,labels,day)
         directory_leads=directory_candidates(ref_session,categories_by_code)
+        general_leads=broad_candidates(ref_session,day)
     # New discovery has its own budget; it cannot be consumed by existing records.
     coverage=Counter(r[6] for r in rows if r[6])
-    pool=directory_leads+seeds+rotate(refs,day)+rotate(new,day)
+    pool=directory_leads+seeds+rotate(refs,day)+rotate(new,day)+general_leads
     seen_names=set(known_names)
     seen_hosts=set(known_hosts)
     discovery=[]
@@ -838,13 +985,15 @@ def main():
     todo.sort(key=lambda x:bool(x[5][3]))
     todo=todo[:args.enrich_limit]
     eligible_pool=len(discovery)
-    discovery=select_balanced(discovery,args.limit,labels,day,coverage)
+    discovery=select_for_research(discovery,args.limit,labels,day,coverage)
     # Parallelism across distinct organizations, each with its own session and per-site robots cache.
     work=discovery+todo
     appended=[]
     checked=0
     counts=Counter({"skipped_recent_candidates":skipped_recent})
     attempted_categories=Counter()
+    broad_attempted=0
+    broad_accepted=0
     accepted_categories=Counter()
     changed_rows=set()
     phones_added=0
@@ -872,7 +1021,9 @@ def main():
                         if col==2:
                             known_emails.add(email_key(value))
                 continue
-            attempted_categories[labels.get(profile,"ZZ-00")]+=1
+            if profile==GENERAL_PROFILE:
+                broad_attempted+=1
+            attempted_categories[labels.get(profile,"GENERAL")]+=1
             remember("new",site,profile,"unavailable" if not fetched else "missing_contact" if not eligible_new(result) else "reviewed",7 if not fetched else 21)
             counts["new_accessed"]+=int(fetched)
             if not fetched:
@@ -889,14 +1040,12 @@ def main():
                 continue
             proposed_profile=profile
             profile,classification=classify_candidate(name,profile,result,categories)
+            if not profile and proposed_profile!=GENERAL_PROFILE and classification=="category_unconfirmed":
+                profile,classification=classify_general(name,result,categories)
             if not profile:
                 counts[classification]+=1
-                if classification in ("animal_not_human_rehabilitation","no_site_profile_evidence") or EXCLUDED.search(result.get("evidence",("",""))[0]):
-                    continue
-                profile="Потребує уточнення"
-                counts["classification_review_queue"]+=1
-            else:
-                counts["classification_"+classification]+=1
+                continue
+            counts["classification_"+classification]+=1
             if key(name) in known_names or email_key(result["email"][0]) in known_emails or host(site) in known_hosts:
                 counts["duplicate"]+=1
                 continue
@@ -914,8 +1063,10 @@ def main():
             new_with_city+=bool(city)
             code=labels.get(profile,"ZZ-00")
             accepted_categories[code]+=1
+            if proposed_profile==GENERAL_PROFILE:
+                broad_accepted+=1
             remember("new",site,proposed_profile,"added",365)
-            appended.append({"values":[cell(name,"Офіційний сайт: "+site),cell(profile)]+[cell(result[k][0],"Офіційне джерело: "+result[k][1]+" | "+stamp) for k in ("email","phone")]+[cell(city,("Офіційне джерело: "+city_url+" | "+stamp) if city else "Місто не підтверджено; необов'язкове поле."),cell(code,("Потребує уточнення; попередня категорія: "+proposed_profile if code=="ZZ-00" else "Категорія за профілем офіційного сайту")+": "+result["evidence"][1]+" | "+stamp),cell(profile),cell(description,desc_note),cell("Не телефонували","Ручний статус; згода не встановлена."),cell(site,"Офіційний сайт, використаний для пошуку | "+stamp)]})
+            appended.append({"values":[cell(name,"Офіційний сайт: "+site),cell(profile)]+[cell(result[k][0],"Офіційне джерело: "+result[k][1]+" | "+stamp) for k in ("email","phone")]+[cell(city,("Офіційне джерело: "+city_url+" | "+stamp) if city else "Місто не підтверджено; необов'язкове поле."),cell(code,("Потребує уточнення; попередня категорія: "+proposed_profile if code=="ZZ-00" else "Категорія за профілем офіційного сайту")+": "+result["evidence"][1]+" | "+stamp),cell(profile),cell(description,desc_note),cell("Не телефонували","Ручний статус; згода не встановлена."),cell(site,"Офіційний сайт, використаний для пошуку | "+stamp+(" | Джерело кандидата: "+old[9]+" (OpenStreetMap contributors, ODbL: https://www.openstreetmap.org/copyright)" if proposed_profile==GENERAL_PROFILE and "openstreetmap.org/" in old[9] else " | Джерело кандидата: "+old[9] if proposed_profile==GENERAL_PROFILE else ""))]})
     if appended:
         start=len(existing)
         end=start+len(appended)
@@ -941,7 +1092,7 @@ def main():
     final=read(api,SID,working_title,"A1:J"+str(max(props["gridProperties"]["rowCount"],len(existing)+len(appended))))
     if final[0]!=HEADER or len(final)<len(existing)+len(appended):
         raise RuntimeError("Readback failed")
-    metrics={"slot":slot+1 if slot is not None else 0,"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"directory_leads":len(directory_leads),"eligible_pool":eligible_pool,"seed_leads":len(seeds),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
+    metrics={"slot":slot+1 if slot is not None else 0,"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"broad_leads":len(general_leads),"broad_attempted":broad_attempted,"broad_accepted":broad_accepted,"directory_leads":len(directory_leads),"eligible_pool":eligible_pool,"seed_leads":len(seeds),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
     print("CONTACT_CATALOG",*(str(k)+" "+str(v) for k,v in metrics.items()),flush=True)
     print("CONTACT_CATALOG_REASONS",json.dumps(dict(counts),ensure_ascii=False,sort_keys=True),flush=True)
     print("CONTACT_CATALOG_CATEGORIES",json.dumps(dict(accepted_categories),sort_keys=True),flush=True)

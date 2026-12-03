@@ -98,3 +98,39 @@ class ContactTests(unittest.TestCase):
         rows=directory_links(soup,"https://vboabu.org.ua/abumembers","charity",{"NGO-03":"Благодійні фонди"})
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0][2],"Благодійні фонди")
+
+
+class BroadSearchTests(unittest.TestCase):
+    def test_general_lead_no_prior_classification(self):
+        from catalog_research.contact_sync import general_lead,GENERAL_PROFILE
+        item=general_lead("Веселка","https://example.org/","https://www.openstreetmap.org/node/123")
+        self.assertEqual(item[2],GENERAL_PROFILE)
+        self.assertEqual(item[3],"")
+        self.assertIsNone(general_lead("Веселка","https://facebook.com/example","source"))
+        self.assertIsNone(general_lead("Аграрна компанія","https://example.org","source"))
+
+    def test_website_classification(self):
+        from catalog_research.contact_sync import classify_general
+        cats=[{"code":"ART-01","label":"Художні магазини","query":"художній магазин"},
+              {"code":"NGO-03","label":"Благодійні фонди","query":"благодійний фонд"}]
+        self.assertEqual(classify_general("Веселка",{"evidence":("Веселка — магазин художніх матеріалів","source")},cats),("Художні магазини","broad_confirmed"))
+        self.assertEqual(classify_general("Веселка",{"evidence":("Веселка — продуктовий супермаркет","source")},cats)[1],"outside_classifier")
+        self.assertEqual(classify_general("Веселка",{"evidence":("Інший благодійний фонд","source")},cats)[1],"broad_identity_unconfirmed")
+
+    def test_budget_not_lost_to_sector_caps(self):
+        from catalog_research.contact_sync import select_for_research,GENERAL_PROFILE
+        labels={"Universities":"EDU-01"}
+        items=[(None,str(i),"Universities","",f"https://site{i}.example",[]) for i in range(100)]
+        items += [(None,"Broad"+str(i),GENERAL_PROFILE,"",f"https://broad{i}.example",[]) for i in range(20)]
+        chosen=select_for_research(items,100,labels,0,{})
+        self.assertEqual(len(chosen),100)
+        self.assertEqual(sum(x[2]==GENERAL_PROFILE for x in chosen),20)
+        self.assertEqual(len({x[4] for x in chosen}),100)
+
+    def test_source_failure_isolated(self):
+        from unittest.mock import patch
+        import requests
+        from catalog_research.contact_sync import broad_candidates,GENERAL_PROFILE
+        item=(None,"Приклад",GENERAL_PROFILE,"","https://example.org",[""]*10)
+        with patch("catalog_research.contact_sync.osm_leads",side_effect=requests.exceptions.Timeout), patch("catalog_research.contact_sync.wikidata_general_leads",return_value=[item]):
+            self.assertEqual(broad_candidates(None,0),[item])

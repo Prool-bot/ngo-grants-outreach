@@ -19,3 +19,7 @@ Workflow `outreach.yml` залишено для сумісності з наяв
 
 `python -m unittest discover -s tests`
 `python -m unittest catalog_research.test_catalog`
+
+
+### Broad-first contact discovery
+The contact workflow adds unclassified organization website leads from geographically rotated OpenStreetMap (Overpass, [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL) and bounded Wikidata organization queries. Map contacts and location details are not copied. The official site must establish identity, a supported category and public organizational email and phone. Unmatched or ambiguous new broad leads are excluded; previously contacted records and manual statuses are preserved. Up to 250 new websites and 40 enrichments per run. Unused category quotas are reallocated. API availability may limit discovery. Metrics: broad_leads, broad_attempted, broad_accepted.
