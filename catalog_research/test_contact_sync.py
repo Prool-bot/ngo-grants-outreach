@@ -134,3 +134,33 @@ class BroadSearchTests(unittest.TestCase):
         item=(None,"Приклад",GENERAL_PROFILE,"","https://example.org",[""]*10)
         with patch("catalog_research.contact_sync.osm_leads",side_effect=requests.exceptions.Timeout), patch("catalog_research.contact_sync.wikidata_general_leads",return_value=[item]):
             self.assertEqual(broad_candidates(None,0),[item])
+
+
+class IndependentDirectoryTests(unittest.TestCase):
+    def test_only_public_member_detail_paths(self):
+        from catalog_research.contact_sync import directory_profile_links
+        soup=BeautifulSoup('<a href="/member/company/">One</a><a href="/members/page/2/">Page</a><a href="https://example.org/member/company/">Other</a>',"html.parser")
+        self.assertEqual(directory_profile_links(soup,"https://eba.com.ua/members/","eba"),["https://eba.com.ua/member/company/"])
+
+    def test_profile_uses_website_only(self):
+        from catalog_research.contact_sync import profile_leads,GENERAL_PROFILE
+        soup=BeautifulSoup('<h1>Example Company</h1><li>Сайт: <a href="https://example.org/">https://example.org/</a></li><a href="mailto:personal@example.org">Person</a><a href="https://linkedin.com/in/person">Person</a><a href="https://news.example.net/">News</a>',"html.parser")
+        rows=profile_leads(soup,"https://eba.com.ua/member/example/")
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0][2],GENERAL_PROFILE)
+        self.assertEqual(rows[0][4],"https://example.org/")
+        self.assertEqual(rows[0][3],"")
+
+    def test_exhibition_ukrainian_sites_only(self):
+        from catalog_research.contact_sync import direct_directory_leads
+        soup=BeautifulSoup('<table><tr><td>Company A</td><td>A1</td><td>Україна</td><td>Brand</td><td><a href="https://example.ua/">site</a></td></tr><tr><td>Company B</td><td>A2</td><td>Китай</td><td>Brand</td><td><a href="https://example.cn/">site</a></td></tr></table>',"html.parser")
+        rows=direct_directory_leads(soup,"https://kyivbuild.com.ua/visitors/exhib-list","exhibitors")
+        self.assertEqual([r[0] for r in rows],[None])
+        self.assertEqual([r[1] for r in rows],["Company A"])
+
+    def test_partner_card_name(self):
+        from catalog_research.contact_sync import direct_directory_leads
+        soup=BeautifulSoup('<article><h3>Example Foundation</h3><a href="https://example.org/">Сайт партнера</a><a href="https://unrelated.org/">Документи</a></article>',"html.parser")
+        rows=direct_directory_leads(soup,"https://kibit.edu.ua/partnery/","education")
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0][1],"Example Foundation")

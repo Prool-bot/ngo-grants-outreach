@@ -236,6 +236,19 @@ CATEGORY_RULES = {
     "BUS-01": r"бізнес[- ]асоціац|business association",
     "BUS-06": r"коворкінг|coworking",
     "BUS-07": r"консалтинг|consulting",
+    "BUS-08": r"юридичн\w*\s+(?:компані|фірм|послуг)|адвокатськ\w*\s+об.єднан|law firm|legal services",
+    "BUS-09": r"бухгалтерськ\w*\s+(?:компані|послуг|аутсорсинг)|accounting services",
+    "BUS-10": r"аудиторськ\w*\s+(?:компані|фірм|послуг)|audit firm|audit services",
+    "BUS-11": r"рекрутинг|кадров\w*\s+агенц|recruitment agency",
+    "ART-14": r"дизайнерськ\w*\s+студі|design studio",
+    "ART-15": r"архітектурн\w*\s+(?:бюро|студі)|architecture studio",
+    "MED-05": r"\bPR[- ]агенц|public relations agency",
+    "MED-06": r"\bSMM[- ]агенц|social media agency",
+    "MED-07": r"маркетингов\w*\s+(?:агенц|компані)|marketing agency",
+    "MED-08": r"відеопродакшн|медіапродакшн|video production",
+    "MED-17": r"поліграфічн\w*\s+(?:компані|послуг|підприємств)|друкарн|printing house",
+    "NGO-04": r"громадськ\w*\s+спілк|public union",
+    "DEV-12": r"енергетичн\w*\s+компані|energy company|постачальник\s+електроенергії",
     "MED-04": r"рекламн\w*\s+агенц|advertising agency|зовнішн\w*\s+реклам",
     "MED-11": r"\bIT[- ]компані|розробк\w*\s+програмн|software development",
     "EDU-04": r"бізнес[- ]школ|business school",
@@ -659,6 +672,163 @@ def wikidata_general_leads(session,day):
             result.append(lead)
     return result
 
+# Independent public organization directories, no credentials or paid search API.
+# Read names and explicitly linked websites only. Never copy directory contact fields.
+INDEPENDENT_DIRECTORIES=(
+    ("https://eba.com.ua/members/","eba"),
+    ("https://uaculture.ucf.in.ua/organisations/","culture"),
+    ("https://itukraine.org.ua/members/","it"),
+    ("https://kibit.edu.ua/partnery/","education"),
+    ("https://ubi.org.ua/uk/organization/partners","partners"),
+    ("https://kyivbuild.com.ua/visitors/exhib-list","exhibitors"),
+    ("https://www.clusters.org.ua/map_12.html","clusters"),
+)
+PROFILE_PREFIX={"eba":"/member/","culture":"/organisations/","it":"/members/"}
+LINK_LABEL=re.compile(r"^(?:(?:https?://|www\.)\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?|(?:офіційн\w+\s+)?(?:веб[- ]?сайт|сайт(?: партнера| компанії| організації)?|website|web site)(?:\s*:)?|перейти на сайт)$",re.I)
+NO_LEAD_NAME=re.compile(r"^(?:детальніше|сайт|website|контакти|партнери|головна|читати далі|learn more|read more|поділитися|приєднатись|facebook|instagram|linkedin|youtube|email|всі|усі)$",re.I)
+
+def listed_site(a,base):
+    try:
+        url=urljoin(base,a.get("href",""))
+        p=urlsplit(url)
+        if p.scheme not in ("http","https") or not host(url) or host(url)==host(base):
+            return ""
+        if re.search(r"\.(?:pdf|docx?|xlsx?|zip|jpg|png|svg)(?:$|\?)",p.path,re.I):
+            return ""
+        return url
+    except ValueError:
+        return ""
+
+def directory_profile_links(soup,base,kind):
+    prefix=PROFILE_PREFIX.get(kind)
+    if not prefix:
+        return []
+    seen=set()
+    result=[]
+    for a in soup.select("a[href]"):
+        url=urljoin(base,a["href"]).split("#")[0].split("?")[0]
+        if host(url)!=host(base):
+            continue
+        path=urlsplit(url).path
+        tail=path.removeprefix(prefix).strip("/")
+        if not path.startswith(prefix) or not tail or "/" in tail or tail in ("page","category","partners","filter"):
+            continue
+        if url not in seen:
+            seen.add(url)
+            result.append(url)
+    return result
+
+def profile_leads(soup,base):
+    title=soup.select_one("main h1, article h1, h1")
+    if not title:
+        return []
+    name=title.get_text(" ",strip=True)
+    if NO_LEAD_NAME.fullmatch(name):
+        return []
+    # A link must be explicitly labelled as the organization's website
+    # or display its actual domain. Other external references are ignored.
+    result=[]
+    for a in soup.select("a[href]"):
+        site=listed_site(a,base)
+        if not site:
+            continue
+        label=a.get_text(" ",strip=True)
+        context=a.parent.get_text(" ",strip=True) if a.parent else ""
+        if not (LINK_LABEL.fullmatch(label) or (len(context)<220 and re.match(r"^(?:сайт|веб[- ]?сайт|website)\s*:",context,re.I))):
+            continue
+        lead=general_lead(name,site,base)
+        if lead:
+            result.append(lead)
+    # Ambiguous websites must be verified downstream; don't grab arbitrary external links.
+    return result[:3]
+
+def direct_directory_leads(soup,base,kind):
+    result=[]
+    def add(name,site):
+        name=re.sub(r"\s+"," ",name).strip()
+        if not name or NO_LEAD_NAME.fullmatch(name) or EMAIL.search(name):
+            return
+        lead=general_lead(name,site,base)
+        if lead:
+            result.append(lead)
+    if kind in ("exhibitors","clusters"):
+        # Known table structure: organization and website columns only.
+        for tr in soup.select("tr"):
+            cells=tr.find_all("td",recursive=False)
+            if kind=="exhibitors" and len(cells)>=5:
+                if "україн" not in cells[2].get_text(" ",strip=True).casefold():
+                    continue
+                name=cells[0].get_text(" ",strip=True)
+                website=cells[4]
+            elif kind=="clusters" and len(cells)>=7:
+                name=cells[1].get_text(" ",strip=True)
+                website=cells[6]
+            else:
+                continue
+            for a in website.select("a[href]"):
+                if site:=listed_site(a,base):
+                    add(name,site)
+                    break
+            else:
+                value=website.get_text(" ",strip=True)
+                if LINK_LABEL.fullmatch(value):
+                    add(name,value if value.startswith(("http://","https://")) else "https://"+value)
+    elif kind=="education":
+        for a in soup.select("a[href]"):
+            if not re.search(r"сайт\s+партнера",a.get_text(" ",strip=True),re.I):
+                continue
+            site=listed_site(a,base)
+            if not site:
+                continue
+            # Nearest card heading rather than a navigation or footer link.
+            for node in list(a.parents)[:6]:
+                titles=node.select("h2,h3,h4")
+                if len(titles)==1:
+                    add(titles[0].get_text(" ",strip=True),site)
+                    break
+    elif kind=="partners":
+        for a in soup.select("main a[href],article a[href],.content a[href],.entry-content a[href]"):
+            site=listed_site(a,base)
+            if site and not a.find_parent(["header","footer","nav"]):
+                add(a.get_text(" ",strip=True),site)
+    seen=set()
+    return [x for x in result if not (host(x[4]) in seen or seen.add(host(x[4])))]
+
+def independent_candidates(session,day):
+    result=[]
+    counts={}
+    for base,kind in INDEPENDENT_DIRECTORIES:
+        count=0
+        response=fetch(session,base,base)
+        if response is None or response.status_code!=200 or "html" not in response.headers.get("content-type","").lower():
+            counts[kind]={"status":"unavailable_or_disallowed","leads":0}
+            continue
+        soup=BeautifulSoup(response.content,"html.parser")
+        # Only one directory page plus a bounded rotating batch of public detail pages.
+        if kind in PROFILE_PREFIX:
+            links=directory_profile_links(soup,response.url,kind)
+            budget=25
+            chosen=rotate(links,(day//1)*budget)[:budget]
+            successful=0
+            for link in chosen:
+                time.sleep(.5)
+                detail=fetch(session,link,base)
+                if detail is None or detail.status_code!=200 or "html" not in detail.headers.get("content-type","").lower():
+                    continue
+                successful+=1
+                leads=profile_leads(BeautifulSoup(detail.content,"html.parser"),detail.url)
+                count+=len(leads)
+                result.extend(leads)
+            counts[kind]={"status":"ok" if successful else "no_profile_pages","profiles_found":len(links),"profiles_checked":successful,"leads":count}
+        else:
+            leads=direct_directory_leads(soup,response.url,kind)
+            count=len(leads)
+            result.extend(leads)
+            counts[kind]={"status":"ok","leads":count}
+        time.sleep(.4)
+    print("CONTACT_INDEPENDENT_DISCOVERY",json.dumps(counts,sort_keys=True),flush=True)
+    return result
+
 def broad_candidates(session,day):
     # One bounded request per source. No repeated requests after throttling.
     queues=[]
@@ -961,7 +1131,12 @@ def main():
         ref_session.headers["User-Agent"]=UA
         refs,queried,refs_considered=reference_candidates(api,meta,ref_session,known_names,args.limit,labels,day)
         directory_leads=directory_candidates(ref_session,categories_by_code)
-        general_leads=broad_candidates(ref_session,day)
+        independent_leads=independent_candidates(ref_session,day)
+        eligible_independent={host(x[4]) for x in independent_leads if host(x[4]) not in known_hosts and key(x[1]) not in known_names and available_for_attempt(history,state_key("new",x[4]),stamp)}
+        # The two timeout-prone APIs are optional fallback, never the sole new discovery path.
+        general_leads=independent_leads
+        if len(eligible_independent)<40:
+            general_leads=general_leads+broad_candidates(ref_session,day)
     # New discovery has its own budget; it cannot be consumed by existing records.
     coverage=Counter(r[6] for r in rows if r[6])
     pool=directory_leads+seeds+rotate(refs,day)+rotate(new,day)+general_leads
@@ -1092,7 +1267,7 @@ def main():
     final=read(api,SID,working_title,"A1:J"+str(max(props["gridProperties"]["rowCount"],len(existing)+len(appended))))
     if final[0]!=HEADER or len(final)<len(existing)+len(appended):
         raise RuntimeError("Readback failed")
-    metrics={"slot":slot+1 if slot is not None else 0,"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"broad_leads":len(general_leads),"broad_attempted":broad_attempted,"broad_accepted":broad_accepted,"directory_leads":len(directory_leads),"eligible_pool":eligible_pool,"seed_leads":len(seeds),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
+    metrics={"slot":slot+1 if slot is not None else 0,"attempted":len(work),"sites_accessed":checked,"updated_cells":updated_cells,"new_added":len(appended),"new_complete":new_with_city,"total_rows":len(final)-1,"complete":sum(all(pad(r,5)[:5]) for r in final[1:]),"new_attempted":len(discovery),"enrich_attempted":len(todo),"enriched_records":len(changed_rows),"existing_phones_added":phones_added,"new_phones_added":len(appended),"candidate_pool":len(pool),"broad_leads":len(general_leads),"independent_leads":len(independent_leads),"independent_eligible":len(eligible_independent),"broad_attempted":broad_attempted,"broad_accepted":broad_accepted,"directory_leads":len(directory_leads),"eligible_pool":eligible_pool,"seed_leads":len(seeds),"discovery_categories_queried":queried,"reference_entities_considered":refs_considered}
     print("CONTACT_CATALOG",*(str(k)+" "+str(v) for k,v in metrics.items()),flush=True)
     print("CONTACT_CATALOG_REASONS",json.dumps(dict(counts),ensure_ascii=False,sort_keys=True),flush=True)
     print("CONTACT_CATALOG_CATEGORIES",json.dumps(dict(accepted_categories),sort_keys=True),flush=True)
